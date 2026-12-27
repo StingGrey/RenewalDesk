@@ -296,6 +296,13 @@ extension Library {
         return state
     }
 
+    package func bypassTool(for device: Device) -> DeviceApp? {
+        (discovered ?? []).first {
+            $0.device.udid == device.udid && $0.containerAccessible != false
+                && BypassState.isBypassTool(bundle: $0.bundle, name: $0.name)
+        }
+    }
+
     package mutating func setBypass(_ enabled: Bool, for udid: String) {
         if enabled {
             if bypasses == nil { bypasses = [:] }

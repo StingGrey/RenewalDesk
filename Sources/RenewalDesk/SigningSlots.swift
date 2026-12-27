@@ -25,6 +25,7 @@ struct SigningSlots: View {
         return bypass != nil ? Double(scan.occupants.count) : Double(scan.available)
     }
     private var refreshing: Bool { model.operation == "slots" && model.target == device.id }
+    private var bypassing: Bool { model.operation == "bypass-run" && model.target == device.id }
     private var tint: Color {
         switch level {
         case .full:
@@ -165,8 +166,19 @@ struct SigningSlots: View {
                         }.controlSize(.small)
                             .disabled(model.busy || (bypass.pending.isEmpty && !bypass.awaitingBypass))
                     }
+                    if model.db.bypassTool(for: device) != nil {
+                        Button {
+                            model.run(["bypass-run", device.id])
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "bolt.horizontal.circle")
+                                Text(bypassing ? "正在隔空移除 xattr…" : "隔空移除 xattr")
+                            }.frame(maxWidth: .infinity)
+                        }.glassAction(prominent: bypass.needsBypass).controlSize(.small).disabled(model.busy)
+                            .help("远程唤醒手机上的 lara-f2 执行 -3appbypass（需手机亮屏解锁）")
+                    }
                     if bypass.needsBypass {
-                        Text("请先在 \(device.name) 打开 lara-f2 执行一次 3 App Bypass，完成后点「已完成绕过」继续。")
+                        Text("请保持 \(device.name) 亮屏解锁后点「隔空移除 xattr」，或在手机手动运行 lara-f2。")
                             .font(.caption).foregroundStyle(.orange)
                     }
                     if let confirmed = bypass.lastConfirmed {

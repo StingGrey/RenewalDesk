@@ -20,7 +20,7 @@ final class MenuAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(
-            systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: "续签助手")
+            systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: "签名助手")
         item.button?.image?.isTemplate = true
         menu.delegate = self
         item.menu = menu
@@ -114,7 +114,7 @@ final class MenuAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         {
             let note = UNMutableNotificationContent()
             note.title = "请检查即将到期的签名"
-            note.body = "将设备与 Mac 连接后，在续签助手中检查状态。"
+            note.body = "将设备与 Mac 连接后，在签名助手中检查状态。"
             UNUserNotificationCenter.current().add(
                 UNNotificationRequest(identifier: "renewal", content: note, trigger: nil)
             ) { _ in }
@@ -129,13 +129,13 @@ final class MenuAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         {
             let note = UNMutableNotificationContent()
             note.title = "请先在 \(waiting.device.name) 执行 3 App Bypass"
-            note.body = "本轮已续签 3 个应用，在手机运行 lara-f2 后点「已完成绕过」即可继续续签剩余应用。"
+            note.body = "本轮已续签 3 个应用，解锁手机点「隔空移除 xattr」或在手机运行 lara-f2 即可继续。"
             UNUserNotificationCenter.current().add(
                 UNNotificationRequest(identifier: "bypass", content: note, trigger: nil)
             ) { _ in }
             prefs.set(Date(), forKey: "bypassAlerted")
         }
-        item.button?.toolTip = library.auto ? "续签助手 · 已管理 \(library.records.count) 个应用" : "续签助手 · 自动续签已暂停"
+        item.button?.toolTip = library.auto ? "签名助手 · 已管理 \(library.records.count) 个应用" : "签名助手 · 自动续签已暂停"
     }
     private func authorizeNotifications() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -169,7 +169,7 @@ final class MenuAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let job = Job.current()
         let busy = job?.busy == true
         let login = SMAppService.mainApp.status
-        row("续签助手", #selector(openManager), "macwindow", "o")
+        row("签名助手", #selector(openManager), "macwindow", "o")
         if busy {
             row(job?.label ?? "正在处理")
         } else if job?.failure == true {
@@ -184,6 +184,11 @@ final class MenuAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     library.slotScans?[device.udid]?.summary(at: Date(), bypass: bypass)
                     ?? (bypass != nil ? "绕过模式 · 待扫描" : "待扫描")
                 row("\(device.name) · 签名槽位 \(summary)", #selector(openManager), "square.grid.2x2")
+                if bypass != nil && library.bypassTool(for: device) != nil {
+                    let remote = row("隔空移除 \(device.name) 的 xattr", #selector(runRemoteBypass(_:)), "bolt.horizontal.circle")
+                    remote.representedObject = device.id
+                    remote.isEnabled = !busy
+                }
                 if bypass?.needsBypass == true {
                     let confirm = row("确认 \(device.name) 已完成 3 App Bypass", #selector(confirmBypass(_:)), "checkmark.shield")
                     confirm.representedObject = device.udid
@@ -209,7 +214,7 @@ final class MenuAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         open.state = login == .enabled ? .on : .off
         row("管理应用与设置…", #selector(openManager), "slider.horizontal.3", ",")
         menu.addItem(.separator())
-        row("退出续签助手", #selector(quit), nil, "q")
+        row("退出签名助手", #selector(quit), nil, "q")
         saveStatus()
     }
     @objc func openManager() {
@@ -224,6 +229,9 @@ final class MenuAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func confirmBypass(_ sender: NSMenuItem) {
         if let udid = sender.representedObject as? String { work(["bypass-confirm", udid]) }
+    }
+    @objc private func runRemoteBypass(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? String { work(["bypass-run", id]) }
     }
     @objc private func check() { work(["check"]) }
     @objc private func toggleAuto() {

@@ -54,7 +54,7 @@ struct Home: View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    Text("续签助手").font(.system(size: 20, weight: .bold))
+                    Text("签名助手").font(.system(size: 20, weight: .bold))
                     Spacer()
                     Button {
                         model.pick()
@@ -143,7 +143,7 @@ struct Home: View {
                 Text(model.issue ?? "")
             }
             .alert(
-                "移出续签管理？",
+                "移出管理？",
                 isPresented: Binding(get: { model.confirm != nil }, set: { if !$0 { model.confirm = nil } }),
                 presenting: model.confirm
             ) { item in
@@ -358,6 +358,7 @@ struct Detail: View {
                         }?.bundlePath
                         let status = bypass.xattrStatus(for: r.bundle, currentPath: currentPath)
                         let checking = model.operation == "slots" && model.target == r.device.id
+                        let bypassing = model.operation == "bypass-run" && model.target == r.device.id
                         Divider()
                         line("checkmark.shield", "xattr 标记") {
                             HStack(spacing: 8) {
@@ -371,6 +372,12 @@ struct Detail: View {
                                 case .unknown:
                                     Text(bypass.pending.contains(r.bundle) ? "待绕过" : "未核对")
                                         .foregroundStyle(bypass.pending.contains(r.bundle) ? .orange : .secondary)
+                                }
+                                if model.db.bypassTool(for: r.device) != nil {
+                                    Button(bypassing ? "移除中…" : "隔空移除") {
+                                        model.run(["bypass-run", r.device.id])
+                                    }.controlSize(.small).disabled(model.busy)
+                                        .help("远程唤醒手机上的 lara-f2 自动移除所有侧载应用的 xattr（需手机亮屏解锁）")
                                 }
                                 Button {
                                     model.run(["slots", r.device.id])

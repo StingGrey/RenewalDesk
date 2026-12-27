@@ -55,7 +55,12 @@ func run(_ path: String, _ args: [String], _ message: String, timeout: Double = 
     let data = try handle.readToEnd() ?? Data()
     guard task.terminationStatus == 0 else {
         let text = String(decoding: data, as: UTF8.self).lowercased()
-        if text.contains("is locked") || text.contains("passcode") { throw Failure("设备已锁定，请解锁后重试。") }
+        if text.contains("is locked") || text.contains("passcode")
+            || text.contains("fbsopenapplicationserviceerrordomain")
+            || (text.contains("locked") && text.contains("unlock"))
+        {
+            throw Failure("设备已锁定，请解锁后重试。")
+        }
         if text.contains("cannot be registered")
             || text.contains("not available") && text.contains("bundle identifier")
         {

@@ -241,14 +241,26 @@ func perform() throws -> String {
         var failed = 0
         var pausedForBypass = 0
         var pausedDevices = [String]()
+        var attemptedRemoteBypass = Set<String>()
         for index in due {
             let item = library.records[index]
             if let bypass = library.bypass(for: item.device), bypass.wouldExceedBatch(installing: item.bundle) {
-                pausedForBypass += 1
-                if !pausedDevices.contains(item.device.name) { pausedDevices.append(item.device.name) }
-                library.records[index].lastError = "等待在手机执行 3 App Bypass 后继续续签。"
-                library.records[index].retry = Date().addingTimeInterval(3600)
-                continue
+                var clearedRemotely = false
+                if !attemptedRemoteBypass.contains(item.device.udid), library.bypassTool(for: item.device) != nil {
+                    attemptedRemoteBypass.insert(item.device.udid)
+                    if (try? runRemoteBypass(for: item.device)) != nil,
+                        library.bypass(for: item.device)?.wouldExceedBatch(installing: item.bundle) != true
+                    {
+                        clearedRemotely = true
+                    }
+                }
+                if !clearedRemotely {
+                    pausedForBypass += 1
+                    if !pausedDevices.contains(item.device.name) { pausedDevices.append(item.device.name) }
+                    library.records[index].lastError = "等待在手机执行 3 App Bypass 后继续续签。"
+                    library.records[index].retry = Date().addingTimeInterval(3600)
+                    continue
+                }
             }
             do { try renew(index) } catch { failed += 1 }
         }
@@ -312,6 +324,11 @@ func perform() throws -> String {
         library.confirmBypass(for: udid)
         library.log("已确认 \(name) 完成 3 App Bypass，本轮 3 个安装/续签名额已重置。", 1)
         return "已确认完成绕过，可继续安装或续签"
+    case "bypass-run":
+        guard let device = try allDevices().first(where: { $0.id == arg(1) || $0.udid == arg(1) }) else {
+            throw Failure("找不到该设备，请先完成配对。")
+        }
+        return try runRemoteBypass(for: device)
     case "settings":
         guard let days = Int(arg(2)), (1...5).contains(days), let hours = Int(arg(3)),
             [1, 3, 6, 12, 24].contains(hours)

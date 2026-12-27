@@ -173,6 +173,42 @@ private func readLaraXattrs(for device: Device, apps: [DeviceApp]) -> [String: X
     return readAny ? merged : nil
 }
 
+@discardableResult
+func runRemoteBypass(for device: Device) throws -> String {
+    try online(device)
+    if library.bypassTool(for: device) == nil {
+        _ = try? readInventory(device)
+    }
+    guard let toolApp = library.bypassTool(for: device) else {
+        throw Failure("未在 \(device.name) 上找到可访问的 lara-f2，请先安装支持 -3appbypass 的版本。")
+    }
+    progress("正在隔空唤醒 \(toolApp.name) 移除 \(device.name) 的 xattr")
+    let rawOutput = try run(
+        "/usr/bin/xcrun",
+        [
+            "devicectl", "device", "process", "launch",
+            "--console", "--terminate-existing",
+            "--device", device.id,
+            "--timeout", "65",
+            "--", toolApp.bundle, "-3appbypass",
+        ],
+        "隔空移除 xattr 未完成，请确认 \(device.name) 已亮屏解锁且已安装支持 -3appbypass 的 lara-f2。",
+        timeout: 80)
+    let text = String(decoding: rawOutput, as: UTF8.self)
+    guard text.contains("[3appbypass] done") else {
+        throw Failure("设备上的 \(toolApp.name) 未返回隔空绕过完成标记，请确认已安装支持 -3appbypass 的版本。")
+    }
+    if library.bypass(for: device) == nil {
+        library.setBypass(true, for: device.udid)
+    }
+    _ = try? readInventory(device)
+    if let state = library.bypass(for: device), !state.needsBypass {
+        library.log("已隔空通过 \(toolApp.name) 移除 \(device.name) 上的 xattr 标记。", 1)
+        return "已完成隔空移除，\(device.name) 的 xattr 状态已更新"
+    }
+    throw Failure("隔空执行已结束，但仍有应用的 xattr 未确认移除，请查看槽位详情或稍后重试。")
+}
+
 // Reading slot usage never enrolls an app or walks a trusted folder.
 @discardableResult
 func readInventory(_ device: Device) throws -> [DeviceApp] {
