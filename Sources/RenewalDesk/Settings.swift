@@ -4,6 +4,14 @@ import SwiftUI
 
 struct Preferences: View {
     @ObservedObject var model: Model
+    private var knownDevices: [Device] {
+        var seen = Set<String>()
+        var result = [Device]()
+        for device in model.db.devices + model.db.records.map(\.device) where seen.insert(device.udid).inserted {
+            result.append(device)
+        }
+        return result
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("设置").font(.system(size: 23, weight: .bold)).padding(.horizontal, 30).padding(.top, 41)
@@ -40,6 +48,23 @@ struct Preferences: View {
                     Text("设备离线时约一小时后重试。关闭窗口后，菜单栏仍会工作。")
                         .foregroundStyle(.secondary)
                 }.disabled(model.busy)
+                if !knownDevices.isEmpty {
+                    Section {
+                        ForEach(knownDevices) { device in
+                            Toggle(
+                                "\(device.name) · 3 App Bypass 兼容模式",
+                                isOn: Binding(
+                                    get: { model.db.bypass(for: device) != nil },
+                                    set: { model.run(["bypass-toggle", device.udid, $0 ? "1" : "0"]) })
+                            ).toggleStyle(.switch)
+                        }
+                    } header: {
+                        Text("设备兼容")
+                    } footer: {
+                        Text("适用于已使用 lara-f2 等工具绕过 3 应用限制的设备。按 10 个 App ID 展示槽位，批量续签满 3 个应用后自动暂停并提醒重新绕过。")
+                            .foregroundStyle(.secondary)
+                    }.disabled(model.busy)
+                }
                 Section {
                     Button("打开本机数据目录") { NSWorkspace.shared.open(folder) }
                 }
@@ -144,6 +169,13 @@ struct ImportPanel: View {
                     GridRow {
                         Text("签名槽位")
                         SigningSlots(model: model, device: target).id(target.udid)
+                    }
+                    if model.db.bypass(for: target)?.needsBypass == true {
+                        GridRow {
+                            Color.clear.frame(width: 1, height: 1)
+                            Text("本轮已达 3 个未绕过应用，导入前建议先在手机运行 lara-f2 的 3 App Bypass。")
+                                .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 GridRow {

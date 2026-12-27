@@ -120,6 +120,21 @@ final class MenuAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ) { _ in }
             prefs.set(Date(), forKey: "alerted")
         }
+        if library.auto,
+            let waiting = library.records.first(where: {
+                $0.enabled && $0.due(days: library.days) <= Date()
+                    && library.bypass(for: $0.device)?.needsBypass == true
+            }),
+            Date().timeIntervalSince(prefs.object(forKey: "bypassAlerted") as? Date ?? .distantPast) > 8 * 3600
+        {
+            let note = UNMutableNotificationContent()
+            note.title = "请先在 \(waiting.device.name) 执行 3 App Bypass"
+            note.body = "本轮已续签 3 个应用，在手机运行 lara-f2 后点「已完成绕过」即可继续续签剩余应用。"
+            UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: "bypass", content: note, trigger: nil)
+            ) { _ in }
+            prefs.set(Date(), forKey: "bypassAlerted")
+        }
         item.button?.toolTip = library.auto ? "续签助手 · 已管理 \(library.records.count) 个应用" : "续签助手 · 自动续签已暂停"
     }
     private func authorizeNotifications() {
@@ -164,8 +179,16 @@ final class MenuAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
             var shown = Set<String>()
             for device in library.records.map(\.device) where shown.insert(device.udid).inserted {
-                let summary = library.slotScans?[device.udid]?.summary(at: Date()) ?? "待扫描"
+                let bypass = library.bypass(for: device)
+                let summary =
+                    library.slotScans?[device.udid]?.summary(at: Date(), bypass: bypass)
+                    ?? (bypass != nil ? "绕过模式 · 待扫描" : "待扫描")
                 row("\(device.name) · 签名槽位 \(summary)", #selector(openManager), "square.grid.2x2")
+                if bypass?.needsBypass == true {
+                    let confirm = row("确认 \(device.name) 已完成 3 App Bypass", #selector(confirmBypass(_:)), "checkmark.shield")
+                    confirm.representedObject = device.udid
+                    confirm.isEnabled = !busy
+                }
             }
             for entry in library.records.prefix(8) {
                 let title = entry.name + "    " + entry.remaining()
@@ -198,6 +221,9 @@ final class MenuAgent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func renew(_ sender: NSMenuItem) {
         if let id = sender.representedObject as? String { work(["renew", id]) }
+    }
+    @objc private func confirmBypass(_ sender: NSMenuItem) {
+        if let udid = sender.representedObject as? String { work(["bypass-confirm", udid]) }
     }
     @objc private func check() { work(["check"]) }
     @objc private func toggleAuto() {

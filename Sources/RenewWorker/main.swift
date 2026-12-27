@@ -66,9 +66,19 @@ func deploy(_ payload: Payload, _ item: inout Record, renew: Bool) throws {
         try verifyVersion(item, try installed(item.device, item.bundle))
     }
     progress("正在安装到 \(item.device.name)")
-    let result = try tool(
-        ["device", "install", "app", "--device", item.device.id, payload.app.path],
-        "安装未完成。请检查设备是否解锁、签名是否受信任及剩余空间。", timeout: 170)
+    let result: JSON
+    do {
+        result = try tool(
+            ["device", "install", "app", "--device", item.device.id, payload.app.path],
+            "安装未完成。请检查设备是否解锁、签名是否受信任及剩余空间。", timeout: 170)
+    } catch {
+        if (error as? Failure)?.text == threeAppLimitMessage, library.bypass(for: item.device) != nil {
+            library.markBypassFull(for: item.device)
+            try? library.save()
+            throw Failure("设备已达本轮 3 个未绕过应用上限。请在手机打开 lara-f2 执行一次 3 App Bypass，再点「已完成绕过」继续。")
+        }
+        throw error
+    }
     guard
         (result["installedApplications"] as? [JSON])?.contains(where: { $0["bundleID"] as? String == item.bundle })
             == true
@@ -82,6 +92,7 @@ func deploy(_ payload: Payload, _ item: inout Record, renew: Bool) throws {
     item.lastSuccess = Date()
     item.lastError = nil
     item.retry = nil
+    library.noteBypassInstall(bundle: item.bundle, for: item.device)
     library.slotScans?[item.device.udid]?.outdated = true
 }
 func renew(_ i: Int) throws {
@@ -211,18 +222,52 @@ func perform() throws -> String {
         let now = Date()
         library.checked = now
         library.next = now.addingTimeInterval(Double(library.hours) * 3600)
-        let due = library.records.indices.filter {
+        let rawDue = library.records.indices.filter {
             library.auto && library.records[$0].shouldRenew(at: now, days: library.days)
         }
-        if due.isEmpty {
+        if rawDue.isEmpty {
             if force { library.log("检查完成，当前没有需要自动续签的应用。") }
             return "检查完成，暂无待续签应用"
         }
+        // On bypass-enabled devices, renew bypass tools (e.g. lara-f2) first so they stay
+        // runnable when the 3-app batch fills up, then order by earliest expiration.
+        let due = rawDue.sorted { a, b in
+            let ra = library.records[a], rb = library.records[b]
+            let ba = library.bypass(for: ra.device) != nil && BypassState.isBypassTool(bundle: ra.bundle, name: ra.name)
+            let bb = library.bypass(for: rb.device) != nil && BypassState.isBypassTool(bundle: rb.bundle, name: rb.name)
+            if ba != bb { return ba }
+            return ra.expiration < rb.expiration
+        }
         var failed = 0
+        var pausedForBypass = 0
+        var pausedDevices = [String]()
         for index in due {
+            let item = library.records[index]
+            if let bypass = library.bypass(for: item.device), bypass.wouldExceedBatch(installing: item.bundle) {
+                pausedForBypass += 1
+                if !pausedDevices.contains(item.device.name) { pausedDevices.append(item.device.name) }
+                library.records[index].lastError = "等待在手机执行 3 App Bypass 后继续续签。"
+                library.records[index].retry = Date().addingTimeInterval(3600)
+                continue
+            }
             do { try renew(index) } catch { failed += 1 }
         }
+        if pausedForBypass > 0 {
+            let names = pausedDevices.joined(separator: "、")
+            library.log(
+                "已达本轮 3 个未绕过应用上限，其余 \(pausedForBypass) 个应用等待在 \(names) 执行 lara-f2 的 3 App Bypass 后继续。", 2)
+            try library.save()
+        }
+        if failed > 0 && pausedForBypass > 0 {
+            throw Failure("\(failed) 个应用失败，另有 \(pausedForBypass) 个等待手机执行 3 App Bypass。")
+        }
         if failed > 0 { throw Failure("\(failed) 个应用未完成，已安排重试。") }
+        if pausedForBypass > 0 {
+            let done = due.count - pausedForBypass
+            return done > 0
+                ? "已续签 \(done) 个，其余 \(pausedForBypass) 个待手机执行 3 App Bypass"
+                : "请在手机执行 3 App Bypass 并确认后再续签剩余 \(pausedForBypass) 个应用"
+        }
         return "已完成 \(due.count) 个应用的续签"
     case "adopt", "import":
         try importApp(adopt: op == "adopt")
@@ -244,6 +289,25 @@ func perform() throws -> String {
         try library.save()
         try? fm.removeItem(at: item.source.deletingLastPathComponent())
         return "已移出管理"
+    case "bypass-toggle":
+        let udid = arg(1)
+        let enabled = arg(2) == "1"
+        guard !udid.isEmpty else { throw Failure("缺少设备标识。") }
+        let name =
+            library.devices.first(where: { $0.udid == udid })?.name
+            ?? library.records.first(where: { $0.device.udid == udid })?.device.name ?? "所选设备"
+        library.setBypass(enabled, for: udid)
+        library.log(enabled ? "已为 \(name) 开启 3 App Bypass 兼容模式。" : "已为 \(name) 关闭 3 App Bypass 兼容模式。")
+        return enabled ? "已开启 3 App Bypass 兼容模式" : "已关闭 3 App Bypass 兼容模式"
+    case "bypass-confirm":
+        let udid = arg(1)
+        guard !udid.isEmpty else { throw Failure("缺少设备标识。") }
+        let name =
+            library.devices.first(where: { $0.udid == udid })?.name
+            ?? library.records.first(where: { $0.device.udid == udid })?.device.name ?? "所选设备"
+        library.confirmBypass(for: udid)
+        library.log("已确认 \(name) 完成 3 App Bypass，本轮 3 个安装/续签名额已重置。", 1)
+        return "已确认完成绕过，可继续安装或续签"
     case "settings":
         guard let days = Int(arg(2)), (1...5).contains(days), let hours = Int(arg(3)),
             [1, 3, 6, 12, 24].contains(hours)

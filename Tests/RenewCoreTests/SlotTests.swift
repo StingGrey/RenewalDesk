@@ -145,4 +145,73 @@ final class SlotTests: XCTestCase {
         XCTAssertEqual(saved.slotScans?[phone.udid]?.partial, false)
         XCTAssertNil(saved.slotScans?[pad.udid])
     }
+
+    func testBypassModeAllowsUpToTenAppsAndTracksBatchOfThree() throws {
+        let names = ["a", "b", "c", "d", "e"]
+        let snapshot = scan(names.map { app($0) }, profiles: names.map { profile($0) })
+        // Standard mode treats >3 as uncertain; bypass mode accepts 5/10 cleanly.
+        XCTAssertTrue(snapshot.isPartial(bypass: nil))
+        XCTAssertEqual(snapshot.level(at: now, bypass: nil), .unknown)
+
+        var db = Library()
+        db.setBypass(true, for: phone.udid)
+        let active = try XCTUnwrap(db.bypass(for: phone))
+        XCTAssertFalse(snapshot.isPartial(bypass: active))
+        XCTAssertEqual(snapshot.level(at: now, bypass: active), .available)
+        XCTAssertEqual(snapshot.sidebarTitle(at: now, bypass: active), "绕过 5/10")
+        XCTAssertEqual(snapshot.summary(at: now, bypass: active), "绕过模式 · 已装 5/10")
+
+        // Installing 3 distinct apps fills the batch; re-installing an already pending bundle does not.
+        db.noteBypassInstall(bundle: "com.demo.a", for: phone, at: now)
+        db.noteBypassInstall(bundle: "com.demo.a", for: phone, at: now)
+        db.noteBypassInstall(bundle: "com.demo.b", for: phone, at: now)
+        XCTAssertEqual(db.bypass(for: phone)?.batchRemaining, 1)
+        XCTAssertEqual(snapshot.level(at: now, bypass: db.bypass(for: phone)), .lastSlot)
+
+        db.noteBypassInstall(bundle: "com.demo.c", for: phone, at: now)
+        let full = try XCTUnwrap(db.bypass(for: phone))
+        XCTAssertTrue(full.needsBypass)
+        XCTAssertTrue(full.wouldExceedBatch(installing: "com.demo.d"))
+        XCTAssertFalse(full.wouldExceedBatch(installing: "com.demo.a"))
+        XCTAssertEqual(snapshot.level(at: now, bypass: full), .full)
+        XCTAssertEqual(snapshot.sidebarTitle(at: now, bypass: full), "待绕过 5/10")
+
+        // A 4th install succeeding proves the user already bypassed on device and auto-resets batch to 1.
+        db.noteBypassInstall(bundle: "com.demo.d", for: phone, at: now.addingTimeInterval(60))
+        let reset = try XCTUnwrap(db.bypass(for: phone))
+        XCTAssertFalse(reset.needsBypass)
+        XCTAssertEqual(reset.pending, ["com.demo.d"])
+        XCTAssertEqual(reset.lastConfirmed, now.addingTimeInterval(60))
+    }
+
+    func testBypassConfirmClearsAwaitingStateAndRetryErrors() throws {
+        var db = Library()
+        db.setBypass(true, for: phone.udid)
+        var rec = Record(
+            name: "Demo", bundle: "com.demo.d", version: "1.0", build: "1", team: "A123456789",
+            device: phone, issued: now, expiration: now.addingTimeInterval(7 * 86400), digest: "x")
+        rec.lastError = "等待在手机执行 3 App Bypass 后继续续签。"
+        rec.retry = now.addingTimeInterval(3600)
+        db.records = [rec]
+        db.markBypassFull(for: phone)
+        XCTAssertTrue(try XCTUnwrap(db.bypass(for: phone)).needsBypass)
+
+        db.confirmBypass(for: phone.udid, at: now.addingTimeInterval(120))
+        let state = try XCTUnwrap(db.bypass(for: phone))
+        XCTAssertFalse(state.needsBypass)
+        XCTAssertTrue(state.pending.isEmpty)
+        XCTAssertNil(db.records[0].lastError)
+        XCTAssertNil(db.records[0].retry)
+
+        XCTAssertTrue(BypassState.isBypassTool(bundle: "com.bluerain.laraf2", name: "lara-f2"))
+        XCTAssertTrue(BypassState.isBypassTool(bundle: "com.demo.tool", name: "SparseBox"))
+        XCTAssertFalse(BypassState.isBypassTool(bundle: "com.btorn.mashangqu", name: "码上取"))
+
+        // Existing libraries without bypasses key remain decodable.
+        let data = try JSONEncoder().encode(Library())
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? JSON)
+        json.removeValue(forKey: "bypasses")
+        let decoded = try JSONDecoder().decode(Library.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertNil(decoded.bypasses)
+    }
 }

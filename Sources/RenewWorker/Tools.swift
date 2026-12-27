@@ -8,6 +8,7 @@ let scratch = folder.appendingPathComponent("Job")
 let profileCache = fm.homeDirectoryForCurrentUser.appendingPathComponent(
     "Library/Developer/Xcode/UserData/Provisioning Profiles")
 let held = folder.appendingPathComponent("ProfileBackup")
+let threeAppLimitMessage = "已达到每台设备 3 个免费应用上限。若已使用 lara-f2，请在手机执行 3 App Bypass 并在槽位面板开启兼容模式。"
 func progress(_ msg: String) {
     try? write(Job(msg), to: jobURL)
     print(msg)
@@ -61,7 +62,10 @@ func run(_ path: String, _ args: [String], _ message: String, timeout: Double = 
             throw Failure("应用标识已被占用，可在导入时为自用副本设置独立的包名。")
         }
         if text.contains("maximum number") || text.contains("maximum app") || text.contains("0xe8008029") {
-            throw Failure("已达到 Apple 个人签名限额，请在 Xcode 检查可用名额。")
+            if text.contains("app id") || text.contains("10 app") {
+                throw Failure("已达到免费账号 7 天 10 个 App ID 限额，请等待旧 App ID 过期后再试。")
+            }
+            throw Failure(threeAppLimitMessage)
         }
         if text.contains("no accounts") || text.contains("session has expired") || text.contains("log in again") {
             throw Failure("请在 Xcode 的 Apple Accounts 里重新登录后再试。")
