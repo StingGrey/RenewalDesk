@@ -27,8 +27,8 @@ make_bundle() {
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>Renewal.icns</string>
 <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
-<key>CFBundleShortVersionString</key><string>1.3.3</string>
-<key>CFBundleVersion</key><string>8</string>
+<key>CFBundleShortVersionString</key><string>1.3.4</string>
+<key>CFBundleVersion</key><string>9</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><$accessory/>
 <key>NSHighResolutionCapable</key><true/>

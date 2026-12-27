@@ -135,6 +135,44 @@ func enroll(_ app: DeviceApp, source: URL) throws {
     }
 }
 
+private func readLaraXattrs(for device: Device, apps: [DeviceApp]) -> [String: XattrStatus]? {
+    guard library.bypass(for: device) != nil else { return nil }
+    let tools = apps.filter {
+        $0.device.udid == device.udid && $0.containerAccessible != false
+            && BypassState.isBypassTool(bundle: $0.bundle, name: $0.name)
+    }
+    guard !tools.isEmpty else { return nil }
+    var merged = [String: XattrStatus]()
+    var readAny = false
+    for toolApp in tools {
+        let dest = scratch.appendingPathComponent("lara-\(UUID().uuidString).log")
+        defer { try? fm.removeItem(at: dest) }
+        guard (try? run(
+            "/usr/bin/xcrun",
+            [
+                "devicectl", "device", "copy", "from",
+                "--device", device.id,
+                "--domain-type", "appDataContainer",
+                "--domain-identifier", toolApp.bundle,
+                "--source", "Documents/lara.log",
+                "--destination", dest.path,
+                "--timeout", "10",
+            ],
+            "无法读取 lara 日志。", timeout: 15)) != nil,
+            let handle = try? FileHandle(forReadingFrom: dest)
+        else { continue }
+        defer { try? handle.close() }
+        // Read at most the trailing 512 KiB so memory stays well inside the worker budget.
+        let end = (try? handle.seekToEnd()) ?? 0
+        if end > 512 * 1024 { try? handle.seek(toOffset: end - 512 * 1024) } else { try? handle.seek(toOffset: 0) }
+        let data = (try? handle.readToEnd()) ?? Data()
+        let parsed = BypassState.parseLaraLog(String(decoding: data, as: UTF8.self))
+        merged.merge(parsed) { _, newer in newer }
+        readAny = true
+    }
+    return readAny ? merged : nil
+}
+
 // Reading slot usage never enrolls an app or walks a trusted folder.
 @discardableResult
 func readInventory(_ device: Device) throws -> [DeviceApp] {
@@ -170,6 +208,9 @@ func readInventory(_ device: Device) throws -> [DeviceApp] {
         device: device, apps: apps, profiles: profiles, records: library.records, now: Date(),
         incompleteInventory: incomplete)
     library.storeSlots(scan, for: device)
+    let observedXattrs = readLaraXattrs(for: device, apps: apps)
+    library.reconcileBypassXattrs(
+        for: device, apps: apps, observedByPath: observedXattrs, occupants: scan.occupants, at: scan.scanned)
     library.live[device.id] = scan.scanned
     library.discovered = (library.discovered ?? []).filter { $0.device.udid != device.udid } + apps
     return apps

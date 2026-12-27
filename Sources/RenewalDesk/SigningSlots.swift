@@ -172,10 +172,14 @@ struct SigningSlots: View {
                     if let confirmed = bypass.lastConfirmed {
                         Text("上次确认绕过  " + formatted(confirmed)).font(.caption).foregroundStyle(.secondary)
                     }
+                    if let synced = bypass.lastLogSync {
+                        Text("已核对 lara 日志  " + formatted(synced)).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
             if let scan {
                 Divider()
+                let deviceApps = (model.db.discovered ?? []).filter { $0.device.udid == device.udid }
                 let rows = VStack(alignment: .leading, spacing: 8) {
                     ForEach(bundles, id: \.self) { bundle in
                         HStack(spacing: 9) {
@@ -183,9 +187,19 @@ struct SigningSlots: View {
                             Text(scan.occupants[bundle] ?? bundle).lineLimit(1).help(bundle)
                             Spacer()
                             if let bypass {
-                                let pending = bypass.pending.contains(bundle)
-                                Text(pending ? "待绕过" : "已安装")
-                                    .foregroundStyle(pending ? .orange : .secondary).font(.callout)
+                                let currentPath = deviceApps.first { $0.bundle == bundle }?.bundlePath
+                                let status = bypass.xattrStatus(for: bundle, currentPath: currentPath)
+                                switch status {
+                                case .removed:
+                                    Label("已移除", systemImage: "checkmark.circle.fill")
+                                        .foregroundStyle(Color.tealInk).font(.callout)
+                                case .present:
+                                    Text("xattr 未移除").foregroundStyle(.orange).font(.callout)
+                                case .unknown:
+                                    let pending = bypass.pending.contains(bundle)
+                                    Text(pending ? "待绕过" : "未核对")
+                                        .foregroundStyle(pending ? .orange : .secondary).font(.callout)
+                                }
                             } else {
                                 Text("已占用").foregroundStyle(.secondary).font(.callout)
                             }

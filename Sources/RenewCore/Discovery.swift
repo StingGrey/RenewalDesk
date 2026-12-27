@@ -1,5 +1,19 @@
 import Foundation
 
+package func normalizeBundlePath(_ raw: String) -> String {
+    var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if text.hasPrefix("file://"), let url = URL(string: text) {
+        text = url.path
+    }
+    while text.count > 1 && text.hasSuffix("/") {
+        text.removeLast()
+    }
+    if text.hasPrefix("/private/") {
+        text.removeFirst("/private".count)
+    }
+    return text.precomposedStringWithCanonicalMapping
+}
+
 package struct DeviceApp: Codable, Equatable, Identifiable {
     package let device: Device
     package let bundle: String
@@ -9,6 +23,8 @@ package struct DeviceApp: Codable, Equatable, Identifiable {
     package var team: String?
     package var profileID: String?
     package var personalProfile: Bool?
+    package var bundlePath: String?
+    package var containerAccessible: Bool?
     package var note: String?
     package var seen: Date
     package var id: String { device.udid + "|" + bundle }
@@ -24,6 +40,11 @@ package struct DeviceApp: Codable, Equatable, Identifiable {
         self.bundle = identifier
         self.build = build
         self.version = version
+        if let rawURL = app["url"] as? String {
+            let normalized = normalizeBundlePath(rawURL)
+            self.bundlePath = normalized.isEmpty ? nil : normalized
+        }
+        self.containerAccessible = app["containerAccessible"] as? Bool
         self.seen = Date()
     }
     package func matchesInfo(_ dict: JSON) -> Bool {

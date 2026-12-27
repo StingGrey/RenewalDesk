@@ -293,10 +293,14 @@ func perform() throws -> String {
         let udid = arg(1)
         let enabled = arg(2) == "1"
         guard !udid.isEmpty else { throw Failure("缺少设备标识。") }
-        let name =
-            library.devices.first(where: { $0.udid == udid })?.name
-            ?? library.records.first(where: { $0.device.udid == udid })?.device.name ?? "所选设备"
+        let device =
+            library.devices.first(where: { $0.udid == udid })
+            ?? library.records.first(where: { $0.device.udid == udid })?.device
+        let name = device?.name ?? "所选设备"
         library.setBypass(enabled, for: udid)
+        if enabled, let device, library.isLive(device) {
+            _ = try? readInventory(device)
+        }
         library.log(enabled ? "已为 \(name) 开启 3 App Bypass 兼容模式。" : "已为 \(name) 关闭 3 App Bypass 兼容模式。")
         return enabled ? "已开启 3 App Bypass 兼容模式" : "已关闭 3 App Bypass 兼容模式"
     case "bypass-confirm":

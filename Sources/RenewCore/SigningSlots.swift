@@ -1,5 +1,22 @@
 import Foundation
 
+package enum XattrStatus: String, Codable, Equatable {
+    case removed
+    case present
+    case unknown
+}
+
+package struct XattrObservation: Codable, Equatable {
+    package var path: String
+    package var status: XattrStatus
+    package var observedAt: Date
+    package init(path: String, status: XattrStatus, observedAt: Date) {
+        self.path = path
+        self.status = status
+        self.observedAt = observedAt
+    }
+}
+
 /// Per-device compatibility state for 3 App Bypass tools (such as lara-f2).
 /// iOS installd re-adds the free-profile xattr on each install/renewal, so the user
 /// must re-run bypass on device after every 3 distinct newly installed/renewed apps,
@@ -11,14 +28,21 @@ package struct BypassState: Codable, Equatable {
     package var pending: Set<String> = []
     package var awaitingBypass: Bool = false
     package var lastConfirmed: Date?
+    /// Last verified xattr observations keyed by bundle ID. Valid only while
+    /// the device's current container UUID path matches `observation.path`.
+    package var xattrs: [String: XattrObservation]?
+    package var lastLogSync: Date?
 
     package init(
-        enabled: Bool = true, pending: Set<String> = [], awaitingBypass: Bool = false, lastConfirmed: Date? = nil
+        enabled: Bool = true, pending: Set<String> = [], awaitingBypass: Bool = false, lastConfirmed: Date? = nil,
+        xattrs: [String: XattrObservation]? = nil, lastLogSync: Date? = nil
     ) {
         self.enabled = enabled
         self.pending = pending
         self.awaitingBypass = awaitingBypass
         self.lastConfirmed = lastConfirmed
+        self.xattrs = xattrs
+        self.lastLogSync = lastLogSync
     }
 
     package var batchUsed: Int { awaitingBypass ? Self.batchLimit : min(Self.batchLimit, pending.count) }
@@ -31,10 +55,54 @@ package struct BypassState: Codable, Equatable {
         return !pending.contains(bundle) && pending.count >= Self.batchLimit
     }
 
+    package func xattrStatus(for bundle: String, currentPath: String?) -> XattrStatus {
+        guard let currentPath, !currentPath.isEmpty,
+            let obs = xattrs?[bundle], obs.path == normalizeBundlePath(currentPath)
+        else { return .unknown }
+        return obs.status
+    }
+
     package static func isBypassTool(bundle: String, name: String) -> Bool {
         let b = bundle.lowercased()
         let n = name.lowercased()
         return b.contains("lara") || n.contains("lara") || b.contains("sparsebox") || n.contains("sparsebox")
+    }
+
+    /// Parse lara / lara-f2 `Documents/lara.log` lines into normalized bundle-path -> latest xattr status.
+    package static func parseLaraLog(_ text: String) -> [String: XattrStatus] {
+        let removedPrefixes = [
+            "(sbx) xattr not present (bypassed):",
+            "(sbx) verified removal:",
+            "(sbx) removed xattr on:",
+            "(sbx) xattr already missing:",
+        ]
+        let presentPrefixes = [
+            "(sbx) xattr still present (NOT bypassed):",
+            "(sbx) xattr still exists on:",
+            "(sbx) set xattr on:",
+        ]
+        var result = [String: XattrStatus]()
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            var matched = false
+            for prefix in removedPrefixes {
+                if let range = line.range(of: prefix) {
+                    let path = normalizeBundlePath(String(line[range.upperBound...]))
+                    if path.contains("/Bundle/Application/") { result[path] = .removed }
+                    matched = true
+                    break
+                }
+            }
+            if matched { continue }
+            for prefix in presentPrefixes {
+                if let range = line.range(of: prefix) {
+                    let path = normalizeBundlePath(String(line[range.upperBound...]))
+                    if path.contains("/Bundle/Application/") { result[path] = .present }
+                    break
+                }
+            }
+        }
+        return result
     }
 }
 
@@ -250,7 +318,79 @@ extension Library {
         } else {
             state.pending.insert(bundle)
         }
+        // Reinstalling creates a new bundle container with fresh free-profile xattr.
+        state.xattrs?[bundle] = nil
         bypasses?[device.udid] = state
+    }
+
+    package mutating func reconcileBypassXattrs(
+        for device: Device, apps: [DeviceApp], observedByPath: [String: XattrStatus]?,
+        occupants: [String: String], at now: Date = Date()
+    ) {
+        guard var state = bypasses?[device.udid], state.enabled else { return }
+        let deviceApps = apps.filter { $0.device.udid == device.udid }
+        var map = state.xattrs ?? [:]
+        var newlyRemoved = false
+        let occupantBundles = Set(occupants.keys)
+
+        for app in deviceApps {
+            guard let currentPath = app.bundlePath, !currentPath.isEmpty else { continue }
+            let normalized = normalizeBundlePath(currentPath)
+            if let live = observedByPath?[normalized] {
+                if map[app.bundle]?.status != .removed || map[app.bundle]?.path != normalized, live == .removed {
+                    newlyRemoved = true
+                }
+                map[app.bundle] = XattrObservation(path: normalized, status: live, observedAt: now)
+            } else if let cached = map[app.bundle], cached.path != normalized {
+                // Container UUID changed (app reinstalled/renewed): invalidate old verification.
+                map[app.bundle] = nil
+                if occupantBundles.contains(app.bundle) {
+                    state.pending.insert(app.bundle)
+                }
+            }
+        }
+        // Drop entries for apps no longer present on device.
+        let installedBundles = Set(deviceApps.map(\.bundle))
+        map = map.filter { installedBundles.contains($0.key) }
+        state.xattrs = map.isEmpty ? nil : map
+        if observedByPath != nil { state.lastLogSync = now }
+
+        // Keep pending aligned with live occupant xattr status.
+        state.pending = state.pending.filter { occupantBundles.contains($0) }
+        for bundle in occupantBundles {
+            let currentPath = deviceApps.first { $0.bundle == bundle }?.bundlePath
+            switch state.xattrStatus(for: bundle, currentPath: currentPath) {
+            case .removed:
+                if state.pending.remove(bundle) != nil { newlyRemoved = true }
+            case .present:
+                state.pending.insert(bundle)
+            case .unknown:
+                break
+            }
+        }
+        let allOccupantsVerifiedRemoved =
+            !occupantBundles.isEmpty
+            && occupantBundles.allSatisfy { bundle in
+                let path = deviceApps.first { $0.bundle == bundle }?.bundlePath
+                return state.xattrStatus(for: bundle, currentPath: path) == .removed
+            }
+        if allOccupantsVerifiedRemoved || (newlyRemoved && state.pending.count < BypassState.batchLimit) {
+            if state.awaitingBypass || newlyRemoved {
+                state.awaitingBypass = false
+                state.lastConfirmed = now
+            }
+        }
+        bypasses?[device.udid] = state
+        if !state.needsBypass {
+            for i in records.indices where records[i].device.udid == device.udid {
+                if records[i].lastError?.contains("3 App Bypass") == true
+                    || records[i].lastError?.contains("绕过") == true
+                {
+                    records[i].lastError = nil
+                    records[i].retry = nil
+                }
+            }
+        }
     }
 
     package mutating func markBypassFull(for device: Device) {

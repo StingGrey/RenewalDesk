@@ -352,6 +352,37 @@ struct Detail: View {
                         Text(r.bundle).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
                             .lineLimit(1).truncationMode(.middle)
                     }
+                    if let bypass = model.db.bypass(for: r.device) {
+                        let currentPath = model.db.discovered?.first {
+                            $0.device.udid == r.device.udid && $0.bundle == r.bundle
+                        }?.bundlePath
+                        let status = bypass.xattrStatus(for: r.bundle, currentPath: currentPath)
+                        let checking = model.operation == "slots" && model.target == r.device.id
+                        Divider()
+                        line("checkmark.shield", "xattr 标记") {
+                            HStack(spacing: 8) {
+                                switch status {
+                                case .removed:
+                                    Label("已移除", systemImage: "checkmark.circle.fill")
+                                        .foregroundStyle(Color.tealInk)
+                                case .present:
+                                    Label("未移除（占名额）", systemImage: "exclamationmark.circle.fill")
+                                        .foregroundStyle(.orange)
+                                case .unknown:
+                                    Text(bypass.pending.contains(r.bundle) ? "待绕过" : "未核对")
+                                        .foregroundStyle(bypass.pending.contains(r.bundle) ? .orange : .secondary)
+                                }
+                                Button {
+                                    model.run(["slots", r.device.id])
+                                } label: {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 12))
+                                }.buttonStyle(.plain).foregroundStyle(.secondary)
+                                    .disabled(model.busy)
+                                    .help(checking ? "正在核对 lara 日志…" : "读取设备 lara 日志核对当前容器的 xattr 标记")
+                            }
+                        }
+                    }
                     Divider()
                     line("arrow.triangle.2.circlepath", "自动续签") {
                         Text(auto ? "提前 \(model.db.days) 天" : model.db.auto ? "已暂停" : "全局已暂停").foregroundStyle(
