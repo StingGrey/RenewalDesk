@@ -145,4 +145,139 @@ final class SlotTests: XCTestCase {
         XCTAssertEqual(saved.slotScans?[phone.udid]?.partial, false)
         XCTAssertNil(saved.slotScans?[pad.udid])
     }
+
+    func testBypassModeAllowsUpToTenAppsAndTracksBatchOfThree() throws {
+        let names = ["a", "b", "c", "d", "e"]
+        let snapshot = scan(names.map { app($0) }, profiles: names.map { profile($0) })
+        // Standard mode treats >3 as uncertain; bypass mode accepts 5/10 cleanly.
+        XCTAssertTrue(snapshot.isPartial(bypass: nil))
+        XCTAssertEqual(snapshot.level(at: now, bypass: nil), .unknown)
+
+        var db = Library()
+        db.setBypass(true, for: phone.udid)
+        let active = try XCTUnwrap(db.bypass(for: phone))
+        XCTAssertFalse(snapshot.isPartial(bypass: active))
+        XCTAssertEqual(snapshot.level(at: now, bypass: active), .available)
+        XCTAssertEqual(snapshot.sidebarTitle(at: now, bypass: active), "绕过 5/10")
+        XCTAssertEqual(snapshot.summary(at: now, bypass: active), "绕过模式 · 已装 5/10")
+
+        // Installing 3 distinct apps fills the batch; re-installing an already pending bundle does not.
+        db.noteBypassInstall(bundle: "com.demo.a", for: phone, at: now)
+        db.noteBypassInstall(bundle: "com.demo.a", for: phone, at: now)
+        db.noteBypassInstall(bundle: "com.demo.b", for: phone, at: now)
+        XCTAssertEqual(db.bypass(for: phone)?.batchRemaining, 1)
+        XCTAssertEqual(snapshot.level(at: now, bypass: db.bypass(for: phone)), .lastSlot)
+
+        db.noteBypassInstall(bundle: "com.demo.c", for: phone, at: now)
+        let full = try XCTUnwrap(db.bypass(for: phone))
+        XCTAssertTrue(full.needsBypass)
+        XCTAssertTrue(full.wouldExceedBatch(installing: "com.demo.d"))
+        XCTAssertFalse(full.wouldExceedBatch(installing: "com.demo.a"))
+        XCTAssertEqual(snapshot.level(at: now, bypass: full), .full)
+        XCTAssertEqual(snapshot.sidebarTitle(at: now, bypass: full), "待绕过 5/10")
+
+        // A 4th install succeeding proves the user already bypassed on device and auto-resets batch to 1.
+        db.noteBypassInstall(bundle: "com.demo.d", for: phone, at: now.addingTimeInterval(60))
+        let reset = try XCTUnwrap(db.bypass(for: phone))
+        XCTAssertFalse(reset.needsBypass)
+        XCTAssertEqual(reset.pending, ["com.demo.d"])
+        XCTAssertEqual(reset.lastConfirmed, now.addingTimeInterval(60))
+    }
+
+    func testBypassConfirmClearsAwaitingStateAndRetryErrors() throws {
+        var db = Library()
+        db.setBypass(true, for: phone.udid)
+        var rec = Record(
+            name: "Demo", bundle: "com.demo.d", version: "1.0", build: "1", team: "A123456789",
+            device: phone, issued: now, expiration: now.addingTimeInterval(7 * 86400), digest: "x")
+        rec.lastError = "等待在手机执行 3 App Bypass 后继续续签。"
+        rec.retry = now.addingTimeInterval(3600)
+        db.records = [rec]
+        db.markBypassFull(for: phone)
+        XCTAssertTrue(try XCTUnwrap(db.bypass(for: phone)).needsBypass)
+
+        db.confirmBypass(for: phone.udid, at: now.addingTimeInterval(120))
+        let state = try XCTUnwrap(db.bypass(for: phone))
+        XCTAssertFalse(state.needsBypass)
+        XCTAssertTrue(state.pending.isEmpty)
+        XCTAssertNil(db.records[0].lastError)
+        XCTAssertNil(db.records[0].retry)
+
+        XCTAssertTrue(BypassState.isBypassTool(bundle: "com.bluerain.laraf2", name: "lara-f2"))
+        XCTAssertTrue(BypassState.isBypassTool(bundle: "com.demo.tool", name: "SparseBox"))
+        XCTAssertFalse(BypassState.isBypassTool(bundle: "com.btorn.mashangqu", name: "码上取"))
+
+        // Existing libraries without bypasses key remain decodable.
+        let data = try JSONEncoder().encode(Library())
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? JSON)
+        json.removeValue(forKey: "bypasses")
+        let decoded = try JSONDecoder().decode(Library.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertNil(decoded.bypasses)
+    }
+
+    func testLaraLogParsingAndContainerUUIDReconciliation() throws {
+        let laraURL = "file:///private/var/containers/Bundle/Application/DB3A96F6-19F0-4943-ADF9-163DD8CC384C/lara.app/"
+        let qschoolURL =
+            "file:///private/var/containers/Bundle/Application/2537E1AB-FE97-4F05-A9C3-BB039223893F/%E8%B6%A3%E6%99%BA%E6%A0%A1%E5%9B%AD.app/"
+        let log = """
+            (sbx) xattr still present (NOT bypassed): /private/var/containers/Bundle/Application/DB3A96F6-19F0-4943-ADF9-163DD8CC384C/lara.app
+            (sbx) xattr still present (NOT bypassed): /private/var/containers/Bundle/Application/2537E1AB-FE97-4F05-A9C3-BB039223893F/趣智校园.app
+            (sbx) removed xattr on: /private/var/containers/Bundle/Application/DB3A96F6-19F0-4943-ADF9-163DD8CC384C/lara.app
+            (sbx) verified removal: /private/var/containers/Bundle/Application/DB3A96F6-19F0-4943-ADF9-163DD8CC384C/lara.app
+            (sbx) xattr not present (bypassed): /private/var/containers/Bundle/Application/DB3A96F6-19F0-4943-ADF9-163DD8CC384C/lara.app
+            """
+        let parsed = BypassState.parseLaraLog(log)
+        let laraPath = normalizeBundlePath(laraURL)
+        let qschoolPath = normalizeBundlePath(qschoolURL)
+        XCTAssertEqual(laraPath, "/var/containers/Bundle/Application/DB3A96F6-19F0-4943-ADF9-163DD8CC384C/lara.app")
+        XCTAssertEqual(qschoolPath, "/var/containers/Bundle/Application/2537E1AB-FE97-4F05-A9C3-BB039223893F/趣智校园.app")
+        XCTAssertEqual(parsed[laraPath], .removed)
+        XCTAssertEqual(parsed[qschoolPath], .present)
+
+        let laraApp = try XCTUnwrap(
+            DeviceApp(
+                device: phone,
+                app: [
+                    "builtByDeveloper": true, "bundleIdentifier": "com.bluerain.laraf2",
+                    "name": "lara-f2", "version": "1.0.28", "bundleVersion": "29",
+                    "url": laraURL, "containerAccessible": true,
+                ]))
+        let qschoolApp = try XCTUnwrap(
+            DeviceApp(
+                device: phone,
+                app: [
+                    "builtByDeveloper": true, "bundleIdentifier": "com.bluerain.qschool",
+                    "name": "趣智校园", "version": "6.5.34", "bundleVersion": "1",
+                    "url": qschoolURL, "containerAccessible": true,
+                ]))
+        var db = Library()
+        db.setBypass(true, for: phone.udid)
+        db.noteBypassInstall(bundle: "com.bluerain.laraf2", for: phone, at: now)
+        let occupants = ["com.bluerain.laraf2": "lara-f2", "com.bluerain.qschool": "趣智校园"]
+        db.reconcileBypassXattrs(for: phone, apps: [laraApp, qschoolApp], observedByPath: parsed, occupants: occupants, at: now)
+
+        let state1 = try XCTUnwrap(db.bypass(for: phone))
+        XCTAssertEqual(state1.xattrStatus(for: "com.bluerain.laraf2", currentPath: laraApp.bundlePath), .removed)
+        XCTAssertEqual(state1.xattrStatus(for: "com.bluerain.qschool", currentPath: qschoolApp.bundlePath), .present)
+        XCTAssertEqual(state1.pending, ["com.bluerain.qschool"])
+        XCTAssertNotNil(state1.lastLogSync)
+
+        // When lara-f2 is renewed into a brand new container UUID, cached .removed status invalidates automatically.
+        let renewedURL = "file:///private/var/containers/Bundle/Application/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/lara.app/"
+        let renewedLara = try XCTUnwrap(
+            DeviceApp(
+                device: phone,
+                app: [
+                    "builtByDeveloper": true, "bundleIdentifier": "com.bluerain.laraf2",
+                    "name": "lara-f2", "version": "1.0.28", "bundleVersion": "29",
+                    "url": renewedURL, "containerAccessible": true,
+                ]))
+        XCTAssertEqual(state1.xattrStatus(for: "com.bluerain.laraf2", currentPath: renewedLara.bundlePath), .unknown)
+        db.reconcileBypassXattrs(
+            for: phone, apps: [renewedLara, qschoolApp], observedByPath: parsed, occupants: occupants,
+            at: now.addingTimeInterval(300))
+        let state2 = try XCTUnwrap(db.bypass(for: phone))
+        XCTAssertEqual(state2.xattrStatus(for: "com.bluerain.laraf2", currentPath: renewedLara.bundlePath), .unknown)
+        XCTAssertTrue(state2.pending.contains("com.bluerain.laraf2"))
+    }
 }

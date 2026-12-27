@@ -135,6 +135,80 @@ func enroll(_ app: DeviceApp, source: URL) throws {
     }
 }
 
+private func readLaraXattrs(for device: Device, apps: [DeviceApp]) -> [String: XattrStatus]? {
+    guard library.bypass(for: device) != nil else { return nil }
+    let tools = apps.filter {
+        $0.device.udid == device.udid && $0.containerAccessible != false
+            && BypassState.isBypassTool(bundle: $0.bundle, name: $0.name)
+    }
+    guard !tools.isEmpty else { return nil }
+    var merged = [String: XattrStatus]()
+    var readAny = false
+    for toolApp in tools {
+        let dest = scratch.appendingPathComponent("lara-\(UUID().uuidString).log")
+        defer { try? fm.removeItem(at: dest) }
+        guard (try? run(
+            "/usr/bin/xcrun",
+            [
+                "devicectl", "device", "copy", "from",
+                "--device", device.id,
+                "--domain-type", "appDataContainer",
+                "--domain-identifier", toolApp.bundle,
+                "--source", "Documents/lara.log",
+                "--destination", dest.path,
+                "--timeout", "10",
+            ],
+            "无法读取 lara 日志。", timeout: 15)) != nil,
+            let handle = try? FileHandle(forReadingFrom: dest)
+        else { continue }
+        defer { try? handle.close() }
+        // Read at most the trailing 512 KiB so memory stays well inside the worker budget.
+        let end = (try? handle.seekToEnd()) ?? 0
+        if end > 512 * 1024 { try? handle.seek(toOffset: end - 512 * 1024) } else { try? handle.seek(toOffset: 0) }
+        let data = (try? handle.readToEnd()) ?? Data()
+        let parsed = BypassState.parseLaraLog(String(decoding: data, as: UTF8.self))
+        merged.merge(parsed) { _, newer in newer }
+        readAny = true
+    }
+    return readAny ? merged : nil
+}
+
+@discardableResult
+func runRemoteBypass(for device: Device) throws -> String {
+    try online(device)
+    if library.bypassTool(for: device) == nil {
+        _ = try? readInventory(device)
+    }
+    guard let toolApp = library.bypassTool(for: device) else {
+        throw Failure("未在 \(device.name) 上找到可访问的 lara-f2，请先安装支持 -3appbypass 的版本。")
+    }
+    progress("正在隔空唤醒 \(toolApp.name) 移除 \(device.name) 的 xattr")
+    let rawOutput = try run(
+        "/usr/bin/xcrun",
+        [
+            "devicectl", "device", "process", "launch",
+            "--console", "--terminate-existing",
+            "--device", device.id,
+            "--timeout", "65",
+            "--", toolApp.bundle, "-3appbypass",
+        ],
+        "隔空移除 xattr 未完成，请确认 \(device.name) 已亮屏解锁且已安装支持 -3appbypass 的 lara-f2。",
+        timeout: 80)
+    let text = String(decoding: rawOutput, as: UTF8.self)
+    guard text.contains("[3appbypass] done") else {
+        throw Failure("设备上的 \(toolApp.name) 未返回隔空绕过完成标记，请确认已安装支持 -3appbypass 的版本。")
+    }
+    if library.bypass(for: device) == nil {
+        library.setBypass(true, for: device.udid)
+    }
+    _ = try? readInventory(device)
+    if let state = library.bypass(for: device), !state.needsBypass {
+        library.log("已隔空通过 \(toolApp.name) 移除 \(device.name) 上的 xattr 标记。", 1)
+        return "已完成隔空移除，\(device.name) 的 xattr 状态已更新"
+    }
+    throw Failure("隔空执行已结束，但仍有应用的 xattr 未确认移除，请查看槽位详情或稍后重试。")
+}
+
 // Reading slot usage never enrolls an app or walks a trusted folder.
 @discardableResult
 func readInventory(_ device: Device) throws -> [DeviceApp] {
@@ -170,6 +244,9 @@ func readInventory(_ device: Device) throws -> [DeviceApp] {
         device: device, apps: apps, profiles: profiles, records: library.records, now: Date(),
         incompleteInventory: incomplete)
     library.storeSlots(scan, for: device)
+    let observedXattrs = readLaraXattrs(for: device, apps: apps)
+    library.reconcileBypassXattrs(
+        for: device, apps: apps, observedByPath: observedXattrs, occupants: scan.occupants, at: scan.scanned)
     library.live[device.id] = scan.scanned
     library.discovered = (library.discovered ?? []).filter { $0.device.udid != device.udid } + apps
     return apps

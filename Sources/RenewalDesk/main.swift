@@ -163,7 +163,7 @@ final class WindowDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             contentRect: NSRect(x: 0, y: 0, width: 840, height: 580),
             styleMask: [.titled, .resizable, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered,
             defer: false)
-        w.title = "续签助手"
+        w.title = "签名助手"
         w.titleVisibility = .hidden
         w.titlebarAppearsTransparent = true
         w.isMovableByWindowBackground = true
@@ -219,7 +219,7 @@ MainActor.assumeIsolated {
     app.setActivationPolicy(.regular)
     let main = NSMenu()
     let appMenu = NSMenu()
-    appMenu.addItem(withTitle: "关闭续签管理", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    appMenu.addItem(withTitle: "关闭签名管理", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
     appMenu.addItem(withTitle: "退出管理窗口", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     let edit = NSMenu(title: "编辑")
     for (title, sel, key) in [

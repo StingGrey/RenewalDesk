@@ -10,10 +10,22 @@ struct SigningSlots: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var scan: SlotSnapshot? { model.db.slotScans?[device.udid] }
-    private var summary: String { scan?.summary(at: model.now) ?? "待扫描" }
-    private var level: SlotSnapshot.Level { scan?.level(at: model.now) ?? .unknown }
-    private var remaining: Double { Double(scan?.available ?? -1) }
+    private var bypass: BypassState? { model.db.bypass(for: device) }
+    private var summary: String {
+        if let scan { return scan.summary(at: model.now, bypass: bypass) }
+        if let bypass { return bypass.needsBypass ? "需先绕过 · 待扫描" : "绕过模式 · 待扫描" }
+        return "待扫描"
+    }
+    private var level: SlotSnapshot.Level {
+        if let scan { return scan.level(at: model.now, bypass: bypass) }
+        return bypass?.needsBypass == true ? .full : .unknown
+    }
+    private var remaining: Double {
+        guard let scan else { return -1 }
+        return bypass != nil ? Double(scan.occupants.count) : Double(scan.available)
+    }
     private var refreshing: Bool { model.operation == "slots" && model.target == device.id }
+    private var bypassing: Bool { model.operation == "bypass-run" && model.target == device.id }
     private var tint: Color {
         switch level {
         case .full:
@@ -32,7 +44,10 @@ struct SigningSlots: View {
             showingDetails.toggle()
         } label: {
             if compact {
-                Text(scan?.sidebarTitle(at: model.now) ?? "槽位待扫描")
+                Text(
+                    scan?.sidebarTitle(at: model.now, bypass: bypass)
+                        ?? (bypass?.needsBypass == true ? "待绕过" : bypass != nil ? "绕过待扫描" : "槽位待扫描")
+                )
                     .font(.system(size: 11, weight: .semibold)).monospacedDigit()
                     .rollingNumber(remaining)
                     .foregroundStyle(tint).fixedSize()
@@ -59,18 +74,39 @@ struct SigningSlots: View {
         HStack(spacing: 9) {
             if let scan {
                 HStack(spacing: 4) {
-                    ForEach(bundles.prefix(SlotSnapshot.capacity), id: \.self) { bundle in
-                        badge(bundle, size: 19)
-                    }
-                    ForEach(0..<scan.available, id: \.self) { _ in
-                        RoundedRectangle(cornerRadius: 5)
-                            .strokeBorder(tint.opacity(0.85), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
-                            .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
-                            .frame(width: 19, height: 19)
-                            .overlay {
-                                Image(systemName: scan.partial ? "questionmark" : "plus")
-                                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(tint)
-                            }
+                    if bypass != nil {
+                        let visible = Array(bundles.prefix(5))
+                        ForEach(visible, id: \.self) { bundle in
+                            badge(bundle, size: 19)
+                        }
+                        if bundles.count > visible.count {
+                            Text("+\(bundles.count - visible.count)")
+                                .font(.system(size: 10, weight: .semibold)).monospacedDigit()
+                                .foregroundStyle(tint)
+                                .padding(.horizontal, 5).frame(height: 19)
+                                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                        }
+                    } else {
+                        ForEach(bundles.prefix(SlotSnapshot.capacity), id: \.self) { bundle in
+                            badge(bundle, size: 19)
+                        }
+                        if bundles.count > SlotSnapshot.capacity {
+                            Text("+\(bundles.count - SlotSnapshot.capacity)")
+                                .font(.system(size: 10, weight: .semibold)).monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5).frame(height: 19)
+                                .background(.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+                        }
+                        ForEach(0..<scan.available, id: \.self) { _ in
+                            RoundedRectangle(cornerRadius: 5)
+                                .strokeBorder(tint.opacity(0.85), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                                .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                                .frame(width: 19, height: 19)
+                                .overlay {
+                                    Image(systemName: scan.isPartial(bypass: nil) ? "questionmark" : "plus")
+                                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(tint)
+                                }
+                        }
                     }
                 }.accessibilityHidden(true)
                     .transaction { $0.animation = nil }
@@ -112,19 +148,89 @@ struct SigningSlots: View {
                 Spacer()
                 Text(summary).monospacedDigit().foregroundStyle(tint).fixedSize().rollingNumber(remaining)
             }
-            if let scan {
-                Divider()
-                ForEach(bundles.prefix(SlotSnapshot.capacity), id: \.self) { bundle in
-                    HStack(spacing: 9) {
-                        badge(bundle, size: 24)
-                        Text(scan.occupants[bundle] ?? bundle).lineLimit(1).help(bundle)
+            Toggle(
+                "3 App Bypass 兼容模式",
+                isOn: Binding(
+                    get: { bypass != nil },
+                    set: { model.run(["bypass-toggle", device.udid, $0 ? "1" : "0"]) })
+            ).toggleStyle(.switch).controlSize(.small).disabled(model.busy)
+            if let bypass {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("本轮已装/续签 \(bypass.batchUsed) / \(BypassState.batchLimit)")
+                            .font(.callout).monospacedDigit()
+                            .foregroundStyle(bypass.needsBypass ? tint : .secondary)
                         Spacer()
-                        Text("已占用").foregroundStyle(.secondary).font(.callout)
+                        Button("已完成绕过") {
+                            model.run(["bypass-confirm", device.udid])
+                        }.controlSize(.small)
+                            .disabled(model.busy || (bypass.pending.isEmpty && !bypass.awaitingBypass))
+                    }
+                    if model.db.bypassTool(for: device) != nil {
+                        Button {
+                            model.run(["bypass-run", device.id])
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "bolt.horizontal.circle")
+                                Text(bypassing ? "正在隔空移除 xattr…" : "隔空移除 xattr")
+                            }.frame(maxWidth: .infinity)
+                        }.glassAction(prominent: bypass.needsBypass).controlSize(.small).disabled(model.busy)
+                            .help("远程唤醒手机上的 lara-f2 执行 -3appbypass（需手机亮屏解锁）")
+                    }
+                    if bypass.needsBypass {
+                        Text("请保持 \(device.name) 亮屏解锁后点「隔空移除 xattr」，或在手机手动运行 lara-f2。")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                    if let confirmed = bypass.lastConfirmed {
+                        Text("上次确认绕过  " + formatted(confirmed)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let synced = bypass.lastLogSync {
+                        Text("已核对 lara 日志  " + formatted(synced)).font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                if scan.partial {
-                    Text("部分签名无法核实，实际剩余数可能更少。请连接设备后刷新。")
-                        .foregroundStyle(.orange)
+            }
+            if let scan {
+                Divider()
+                let deviceApps = (model.db.discovered ?? []).filter { $0.device.udid == device.udid }
+                let rows = VStack(alignment: .leading, spacing: 8) {
+                    ForEach(bundles, id: \.self) { bundle in
+                        HStack(spacing: 9) {
+                            badge(bundle, size: 24)
+                            Text(scan.occupants[bundle] ?? bundle).lineLimit(1).help(bundle)
+                            Spacer()
+                            if let bypass {
+                                let currentPath = deviceApps.first { $0.bundle == bundle }?.bundlePath
+                                let status = bypass.xattrStatus(for: bundle, currentPath: currentPath)
+                                switch status {
+                                case .removed:
+                                    Label("已移除", systemImage: "checkmark.circle.fill")
+                                        .foregroundStyle(Color.tealInk).font(.callout)
+                                case .present:
+                                    Text("xattr 未移除").foregroundStyle(.orange).font(.callout)
+                                case .unknown:
+                                    let pending = bypass.pending.contains(bundle)
+                                    Text(pending ? "待绕过" : "未核对")
+                                        .foregroundStyle(pending ? .orange : .secondary).font(.callout)
+                                }
+                            } else {
+                                Text("已占用").foregroundStyle(.secondary).font(.callout)
+                            }
+                        }
+                    }
+                }
+                if bundles.count > 5 {
+                    ScrollView { rows }.frame(maxHeight: 175)
+                } else {
+                    rows
+                }
+                if scan.isPartial(bypass: bypass) {
+                    if bypass == nil && bundles.count > SlotSnapshot.capacity {
+                        Text("检测到超过 3 个个人签名应用。如已使用 lara-f2，可开启上方「3 App Bypass 兼容模式」。")
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text("部分签名无法核实，实际剩余数可能更少。请连接设备后刷新。")
+                            .foregroundStyle(.orange)
+                    }
                 } else if bundles.isEmpty {
                     Text("未发现占用槽位的个人签名应用。")
                 }
@@ -132,10 +238,14 @@ struct SigningSlots: View {
             } else {
                 Text("连接并解锁设备后，点「刷新」查看剩余槽位。")
             }
-            Text("按每台设备 3 个免费应用估算。同一应用续签只占一个槽位，移出管理不会卸载应用。")
-                .font(.callout).foregroundStyle(.secondary)
+            Text(
+                bypass != nil
+                    ? "适配 lara-f2 等工具，按免费账号 7 天 10 个 App ID 估算。每安装或续签 3 个应用需在手机重新执行绕过；批量续签会优先续签 lara-f2。"
+                    : "按每台设备 3 个免费应用估算。同一应用续签只占一个槽位，移出管理不会卸载应用。"
+            )
+            .font(.callout).foregroundStyle(.secondary)
         }
         .fixedSize(horizontal: false, vertical: true)
-        .frame(width: 290, alignment: .leading).padding(18)
+        .frame(width: 312, alignment: .leading).padding(18)
     }
 }

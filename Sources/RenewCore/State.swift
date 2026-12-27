@@ -107,6 +107,8 @@ package struct Library: Codable, Equatable {
     package var discovered: [DeviceApp]?
     // Keyed by the physical device, independent of CoreDevice pairing IDs and managed records.
     package var slotScans: [String: SlotSnapshot]?
+    // Per-device 3 App Bypass compatibility state (e.g. lara-f2), keyed by physical device UDID.
+    package var bypasses: [String: BypassState]?
     package var trustedFolders: [String]?
     package var excluded: Set<String>?
     package var availableCount: Int {
